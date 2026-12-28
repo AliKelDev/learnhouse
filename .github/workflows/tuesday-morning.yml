@@ -1,0 +1,85 @@
+# On a public copy, not upstream, put this file in .github/workflows/
+# and test_tuesday_morning.py in rehearsal/. Push branch rehearsal/tuesday-morning.
+# This deliberately reports raw results: two historical runs SHOULD be red.
+name: Tuesday morning
+on:
+  push:
+    branches: [rehearsal/tuesday-morning]
+
+permissions:
+  contents: read
+
+jobs:
+  school:
+    if: github.event.repository.private == false && github.repository != 'learnhouse/learnhouse'
+    name: ${{ matrix.lesson }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lesson: "Before 1551 (expect 4 of 6)"
+            revision: 0782765760bda05e06b265ab9809d04fb8823b31
+          - lesson: "1551 (expect 2 of 6)"
+            revision: 63b7692065451ba665766f08f9056b4ee9fb8b21
+          - lesson: "1557 atop 1551 (expect 6 of 6)"
+            revision: d8fabcfb5494026b0436ca29312c725f4151d0f0
+    steps:
+      - name: Same test paper in every classroom
+        uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: rehearsal
+          path: paper
+          persist-credentials: false
+      - name: Public application at a fixed revision
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: learnhouse/learnhouse
+          ref: ${{ matrix.revision }}
+          path: school
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Check revision and install from its lock
+        working-directory: school/apps/api
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          cp "$GITHUB_WORKSPACE/paper/rehearsal/test_tuesday_morning.py" src/tests/
+          sha256sum src/tests/test_tuesday_morning.py uv.lock
+          uv sync --frozen
+      - name: Ring all six bells
+        working-directory: school/apps/api
+        env:
+          TESTING: "true"
+          LEARNHOUSE_DISABLE_EE: "1"
+        run: |
+          uv run --frozen pytest -v --tb=short src/tests/test_tuesday_morning.py \
+            --junitxml="$RUNNER_TEMP/tuesday.xml"
+      - name: Report each bell separately
+        if: always()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "tuesday.xml"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("### ${{ matrix.lesson }} · `${{ matrix.revision }}`", file=out)
+              if not report.is_file():
+                  print("No test results. Check checkout, installation and collection.", file=out)
+                  raise SystemExit(1)
+              cases = ET.parse(report).findall(".//testcase")
+              print("\nBell | Result\n---|---", file=out)
+              for case in cases:
+                  result = next((tag for tag in ("error", "failure", "skipped")
+                                 if case.find(tag) is not None), "pass")
+                  print(f"`{case.get('name')}` | {result}", file=out)
+              if len(cases) != 6 or any(c.find("skipped") is not None for c in cases):
+                  raise SystemExit("Incomplete rehearsal: expected six tests, none skipped.")
